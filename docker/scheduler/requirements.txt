@@ -1,0 +1,10 @@
+# Agente + Postgres + S3 (sin Airflow)
+sqlalchemy>=2.0.49
+psycopg2-binary>=2.9.9
+pydantic>=2.12.5
+pydantic-settings>=2.13.1
+boto3>=1.35.0
+langchain>=1.2.15
+langchain-anthropic>=1.4.0
+langchain-core>=1.2.27
+langgraph>=0.4.0
