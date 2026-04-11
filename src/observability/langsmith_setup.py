@@ -40,12 +40,20 @@ def setup_tracing(
     if not settings.langsmith_api_key:
         logger.warning("LANGSMITH_API_KEY vacío — tracing deshabilitado.")
         os.environ["LANGCHAIN_TRACING_V2"] = "false"
+        os.environ["LANGSMITH_TRACING"] = "false"
         return SessionTraceConfig()
 
-    os.environ["LANGCHAIN_TRACING_V2"] = "true" if settings.langsmith_tracing else "false"
+    enabled = "true" if settings.langsmith_tracing else "false"
+    # LangChain/LangGraph soportan dos juegos de env vars (legacy + nuevo).
+    # Seteamos ambos para evitar sorpresas entre versiones.
+    os.environ["LANGCHAIN_TRACING_V2"] = enabled
+    os.environ["LANGSMITH_TRACING"] = enabled
     os.environ["LANGCHAIN_API_KEY"] = settings.langsmith_api_key
+    os.environ["LANGSMITH_API_KEY"] = settings.langsmith_api_key
     os.environ["LANGCHAIN_PROJECT"] = settings.langsmith_project
+    os.environ["LANGSMITH_PROJECT"] = settings.langsmith_project
     os.environ["LANGCHAIN_ENDPOINT"] = settings.langsmith_endpoint
+    os.environ["LANGSMITH_ENDPOINT"] = settings.langsmith_endpoint
 
     tags: list[str] = []
     metadata: dict = {}

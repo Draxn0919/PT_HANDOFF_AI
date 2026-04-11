@@ -172,6 +172,9 @@ services:
         condition: service_started
       portal-partners:
         condition: service_started
+    ports:
+      # WS server del runner — Recall se conecta acá vía ngrok.
+      - "8765:8765"
     networks:
       - handoff-net
 

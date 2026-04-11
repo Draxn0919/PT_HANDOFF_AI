@@ -1,12 +1,19 @@
 """
 Pipeline principal de voz por sesión.
 
-Conecta el WebSocket del bot de Recall con el agente LangGraph
-mediante ElevenLabs STT/TTS. Orquesta:
+Orden de arranque (importante):
 
-    audio WS → STT → agent.ainvoke → TTS → audio WS
+    1. Arrancamos el WS server en `settings` (host/port locales).
+    2. Creamos el bot vía Recall, que incluye `recording_config.realtime_endpoints`
+       apuntando a `RECALL_WS_PUBLIC_URL` (por ejemplo una URL de ngrok).
+    3. Esperamos a que Recall abra la conexión contra nuestro server.
+    4. Loop principal: inbound_queue → STT → graph.ainvoke → TTS → log
+       (outbound a Recall es una API separada, no este WS).
 
-Implementa barge-in básico via `asyncio.Event`.
+El real-time endpoint de Recall es read-only: para que el bot "hable"
+en el meet hay que usar `/api/v1/bot/{id}/output_audio/`. MVP actual:
+sólo escuchamos y logueamos la respuesta del agente — el paso de
+"hablar de vuelta" queda como TODO explícito.
 """
 
 from __future__ import annotations
@@ -17,19 +24,21 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-import websockets
 from langchain_core.messages import HumanMessage
 
 from src.config.settings import settings
 from src.meeting import stt, tts
-from src.meeting.audio_ws import Turn, WSState, inbound_consumer, outbound_producer
+from src.meeting.audio_ws import Turn, WSServer, start_ws_server, stop_ws_server
 
 if TYPE_CHECKING:
     from src.agent.tools import HandoffToolRuntime
-    from src.meeting.bot_client import BotHandle
+    from src.meeting.bot_client import RecallBotClient
     from src.observability.langsmith_setup import SessionTraceConfig
 
 logger = logging.getLogger(__name__)
+
+WS_HOST = "0.0.0.0"
+WS_PORT = 8765
 
 
 @dataclass
@@ -41,121 +50,158 @@ class PipelineResult:
     outcome: str = "completed"
 
 
-async def _synthesize_and_enqueue(
-    reply: str,
-    outbound_queue: asyncio.Queue,
-    state: WSState,
-) -> None:
-    """Sintetiza una respuesta y la pone en la cola outbound por chunks."""
-    async for chunk in tts.synthesize(reply):
-        if state.user_interrupted.is_set():
-            return
-        await outbound_queue.put(chunk)
+async def start_ws(inbound_queue: asyncio.Queue) -> WSServer:
+    """Helper: arranca el WS server ANTES de crear el bot."""
+    return await start_ws_server(WS_HOST, WS_PORT, inbound_queue)
 
 
 async def run_pipeline(
     graph,
     runtime: "HandoffToolRuntime",
-    bot_handle: "BotHandle",
+    server_handle: WSServer,
     trace_config: "SessionTraceConfig",
+    bot_client: "RecallBotClient | None" = None,
+    bot_id: str | None = None,
     max_idle_seconds: int = 600,
+    connection_wait_seconds: int = 120,
 ) -> PipelineResult:
-    """Corre el bucle principal de una sesión hasta que se detenga.
+    """Corre el bucle principal hasta que el meeting termine o haya idle.
+
+    Precondición: `server_handle` viene de `start_ws(inbound_queue)` y el
+    bot de Recall ya fue creado apuntando a `RECALL_WS_PUBLIC_URL`.
 
     Termina cuando:
-    - El WS se cierra (meeting termina).
-    - No hay turnos por `max_idle_seconds` consecutivos.
-    - Se recibe una excepción no recuperable.
+    - La conexión WS del bot se cierra (meeting terminó).
+    - No llegan turnos por `max_idle_seconds`.
     """
     result = PipelineResult()
-    state = WSState()
-    inbound_q: asyncio.Queue[Turn] = asyncio.Queue()
-    outbound_q: asyncio.Queue = asyncio.Queue()
+    inbound_q = server_handle.inbound_queue
 
-    logger.info("Conectando WS del bot %s → %s", bot_handle.bot_id, bot_handle.ws_url)
+    logger.info(
+        "Esperando que Recall abra la conexión WS (timeout %ss)...",
+        connection_wait_seconds,
+    )
+    try:
+        await asyncio.wait_for(
+            server_handle.connection_ready.wait(),
+            timeout=connection_wait_seconds,
+        )
+    except asyncio.TimeoutError:
+        logger.error("Recall no conectó al WS en %ss — abortando.", connection_wait_seconds)
+        result.outcome = "failed_no_connection"
+        return result
+
+    logger.info("Conexión WS establecida — entrando al loop de turnos.")
 
     try:
-        async with websockets.connect(bot_handle.ws_url) as ws:
-            consumer_task = asyncio.create_task(inbound_consumer(ws, inbound_q, state))
-            producer_task = asyncio.create_task(outbound_producer(ws, outbound_q, state))
+        while True:
+            if server_handle.connection_closed.is_set() and inbound_q.empty():
+                logger.info("WS cerrado — meeting terminó.")
+                result.outcome = "completed"
+                break
 
             try:
-                while True:
-                    try:
-                        turn: Turn = await asyncio.wait_for(
-                            inbound_q.get(),
-                            timeout=max_idle_seconds,
-                        )
-                    except asyncio.TimeoutError:
-                        logger.info(
-                            "Idle %ss — cerrando sesión por inactividad.",
-                            max_idle_seconds,
-                        )
-                        result.outcome = "abandoned"
-                        break
+                turn: Turn = await asyncio.wait_for(
+                    inbound_q.get(),
+                    timeout=max_idle_seconds,
+                )
+            except asyncio.TimeoutError:
+                logger.info("Idle %ss — cerrando sesión por inactividad.", max_idle_seconds)
+                result.outcome = "abandoned"
+                break
 
-                    if turn.is_bot:
-                        continue
+            try:
+                text = await stt.transcribe(turn.pcm_bytes)
+            except Exception:
+                logger.exception("STT falló — ignoro turno.")
+                continue
 
-                    text = await stt.transcribe(turn.pcm_bytes)
-                    if not text:
-                        continue
-                    if len(text.split()) < settings.session_min_words_to_invoke:
-                        logger.debug("Turn corto ignorado: %r", text)
-                        continue
+            if not text:
+                continue
+            # ElevenLabs scribe describe ruido ambiente entre paréntesis
+            # (e.g. "(sonido de un videojuego)"). Ignoramos esos turnos.
+            stripped = text.strip()
+            if stripped.startswith("(") and stripped.endswith(")"):
+                logger.debug("Turn de ruido ambiente ignorado: %r", text)
+                continue
+            if len(text.split()) < settings.session_min_words_to_invoke:
+                logger.debug("Turn corto ignorado: %r", text)
+                continue
 
-                    result.transcript.append(
-                        {
-                            "role": "user",
-                            "content": text,
-                            "ts": datetime.now(timezone.utc).isoformat(),
-                        }
+            result.transcript.append(
+                {
+                    "role": "user",
+                    "content": text,
+                    "ts": datetime.now(timezone.utc).isoformat(),
+                    "participant": turn.participant_name or turn.participant_id,
+                }
+            )
+            logger.info("User (%s) → %s", turn.participant_name or turn.participant_id, text)
+
+            try:
+                invocation = await graph.ainvoke(
+                    {"messages": [HumanMessage(content=text)]},
+                    config={
+                        "configurable": {"thread_id": runtime.session_id},
+                        "tags": trace_config.tags,
+                        "metadata": trace_config.metadata,
+                    },
+                )
+            except Exception:
+                logger.exception("Fallo en graph.ainvoke — sigo.")
+                continue
+
+            last_msg = invocation["messages"][-1]
+            reply = ""
+            if hasattr(last_msg, "content"):
+                reply = last_msg.content if isinstance(last_msg.content, str) else str(last_msg.content)
+            if not reply:
+                continue
+
+            result.transcript.append(
+                {
+                    "role": "assistant",
+                    "content": reply,
+                    "ts": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            result.turns_processed += 1
+            logger.info("Agent → %s", reply[:200])
+
+            try:
+                mp3_bytes = await tts.synthesize_mp3(reply)
+                if mp3_bytes and bot_client is not None and bot_id:
+                    await bot_client.send_audio(bot_id, mp3_bytes)
+                    # Estimamos la duración por longitud del texto
+                    # (~15 chars/seg español) para silenciar la entrada
+                    # mientras el bot habla y no auto-transcribir su voz.
+                    est_duration = max(1.0, len(reply) / 15.0)
+                    logger.info(
+                        "Bot hablando ~%.1fs — descarto inbound durante ese lapso.",
+                        est_duration,
                     )
-                    logger.info("User → %s", text)
-
-                    try:
-                        invocation = await graph.ainvoke(
-                            {"messages": [HumanMessage(content=text)]},
-                            config={
-                                "configurable": {"thread_id": runtime.session_id},
-                                "tags": trace_config.tags,
-                                "metadata": trace_config.metadata,
-                            },
-                        )
-                    except Exception:
-                        logger.exception("Fallo en graph.ainvoke — sigo.")
-                        continue
-
-                    reply = ""
-                    last_msg = invocation["messages"][-1]
-                    if hasattr(last_msg, "content"):
-                        reply = last_msg.content if isinstance(last_msg.content, str) else str(last_msg.content)
-
-                    if not reply:
-                        continue
-
-                    result.transcript.append(
-                        {
-                            "role": "assistant",
-                            "content": reply,
-                            "ts": datetime.now(timezone.utc).isoformat(),
-                        }
+                    await asyncio.sleep(est_duration)
+                    drained = 0
+                    while not inbound_q.empty():
+                        try:
+                            inbound_q.get_nowait()
+                            drained += 1
+                        except asyncio.QueueEmpty:
+                            break
+                    if drained:
+                        logger.debug("Drené %d turnos del buffer post-TTS.", drained)
+                elif mp3_bytes:
+                    logger.info(
+                        "TTS sintetizado (%d bytes) pero no hay bot_client — no se envía.",
+                        len(mp3_bytes),
                     )
-                    result.turns_processed += 1
-                    logger.info("Agent → %s", reply[:120])
+            except Exception:
+                logger.exception("TTS/send_audio falló — sigo.")
 
-                    await _synthesize_and_enqueue(reply, outbound_q, state)
-
-            finally:
-                consumer_task.cancel()
-                producer_task.cancel()
-                await asyncio.gather(consumer_task, producer_task, return_exceptions=True)
-
-    except websockets.exceptions.ConnectionClosed:
-        logger.info("WS del bot cerrado — meeting terminó.")
-        result.outcome = "completed"
     except Exception:
         logger.exception("Error no recuperable en el pipeline.")
         result.outcome = "escalated"
+    finally:
+        await stop_ws_server(server_handle)
 
     return result

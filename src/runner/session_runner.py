@@ -17,6 +17,7 @@ solo se carga contexto (útil para smoke tests sin API keys de Recall/EL).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from src.agent.handoff_agent import create_handoff_agent
@@ -26,7 +27,7 @@ from src.agent.tools_portal import build_portal_tools
 from src.agent.tools_slides import build_slides_tools
 from src.config.settings import settings
 from src.meeting.bot_client import RecallBotClient
-from src.meeting.pipeline import run_pipeline
+from src.meeting.pipeline import run_pipeline, start_ws
 from src.observability.langsmith_setup import setup_tracing
 
 logger = logging.getLogger(__name__)
@@ -84,21 +85,27 @@ async def run_session(
         manager.end_session(checklist={}, transcript=[], outcome="dry_run")
         return
 
-    # 6. Bot de Recall entra al meeting
-    bot_client = RecallBotClient()
-    bot_handle = await bot_client.create_bot(
-        meeting_url=meeting_url,
-        bot_name=settings.recall_bot_name,
-    )
+    # 6. WS server local (Recall se conectará a él vía RECALL_WS_PUBLIC_URL)
+    inbound_queue: asyncio.Queue = asyncio.Queue()
+    server_handle = await start_ws(inbound_queue)
 
+    # 7. Bot de Recall entra al meeting apuntando a nuestro WS público
+    bot_client = RecallBotClient()
+    bot_handle = None
     outcome = "completed"
     transcript: list[dict] = []
     try:
+        bot_handle = await bot_client.create_bot(
+            meeting_url=meeting_url,
+            bot_name=settings.recall_bot_name,
+        )
         result = await run_pipeline(
             graph=graph,
             runtime=runtime,
-            bot_handle=bot_handle,
+            server_handle=server_handle,
             trace_config=trace_config,
+            bot_client=bot_client,
+            bot_id=bot_handle.bot_id,
         )
         outcome = result.outcome
         transcript = result.transcript
@@ -106,8 +113,8 @@ async def run_session(
         logger.exception("Pipeline de voz falló para session=%s.", runtime.session_id)
         outcome = "escalated"
     finally:
-        # 7. Cierre — bot fuera + sesión cerrada en DB/S3
-        await bot_client.stop_bot(bot_handle.bot_id)
+        if bot_handle is not None:
+            await bot_client.stop_bot(bot_handle.bot_id)
         manager.end_session(
             checklist={},
             transcript=transcript,
