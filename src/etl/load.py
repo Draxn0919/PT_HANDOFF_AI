@@ -40,6 +40,12 @@ _UPSERT_SQL = text(f"""
 _INSERT_MEETING_SQL = text("""
     INSERT INTO meetings (store_id, scheduled_at, meeting_link, status)
     VALUES (:store_id, :scheduled_at, :meeting_link, :status)
+    ON CONFLICT (store_id, scheduled_at) DO UPDATE SET
+        meeting_link = EXCLUDED.meeting_link,
+        status = CASE
+            WHEN meetings.status = 'scheduled' THEN EXCLUDED.status
+            ELSE meetings.status
+        END
 """)
 
 _INSERT_RUN_SQL = text("""

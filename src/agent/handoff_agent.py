@@ -27,22 +27,37 @@ class AgentState(TypedDict):
 
 
 # ── Fábrica del agente ───────────────────────────────────
-def create_handoff_agent(store_id: str, meeting_id: int | None = None):
+def create_handoff_agent(
+    store_id: str,
+    meeting_id: int | None = None,
+    extra_tools: list | None = None,
+    runtime: HandoffToolRuntime | None = None,
+    session_info: dict | None = None,
+):
     """Crea el grafo del agente y arranca la sesión.
 
     Args:
         store_id: Aliado a atender.
         meeting_id: Si se indica (p. ej. scheduler), fija la reunión concreta;
             si no, se usa la reunión más reciente del aliado.
+        extra_tools: Tools adicionales (p. ej. portal_* o slides_*) que se
+            combinan con las del runtime antes de hacer bind al LLM.
+        runtime: Runtime ya creado por el runner. Si viene, no se crea otro
+            — las tools `extra_tools` deben estar atadas a este mismo runtime.
+        session_info: Resultado de `SessionManager.start_session()` ya
+            ejecutado por el runner. Si viene, no se vuelve a arrancar sesión.
 
     Returns:
         (graph, manager) — el grafo compilado y el SessionManager
         para poder cerrar la sesión al final.
     """
     # 1. Runtime + SessionManager
-    runtime = HandoffToolRuntime(store_id, meeting_id=meeting_id)
+    if runtime is None:
+        runtime = HandoffToolRuntime(store_id, meeting_id=meeting_id)
     manager = SessionManager(runtime)
-    session_info = manager.start_session()
+
+    if session_info is None:
+        session_info = manager.start_session()
 
     if not session_info.get("session_id"):
         raise ValueError(
@@ -56,8 +71,10 @@ def create_handoff_agent(store_id: str, meeting_id: int | None = None):
         commission_rate_pct=session_info["store_data"].get("commission_rate_pct", "N/A"),
     )
 
-    # 3. LLM + tools del runtime
-    tools = runtime.get_tools()
+    # 3. LLM + tools del runtime (+ extras opcionales)
+    tools = list(runtime.get_tools())
+    if extra_tools:
+        tools.extend(extra_tools)
     llm = ChatAnthropic(model="claude-sonnet-4-20250514", temperature=0)
     llm_with_tools = llm.bind_tools(tools)
 

@@ -112,7 +112,17 @@ services:
       localstack:
         condition: service_healthy
 
-  # ── Handoff: polling reuniones → contexto → agente ────
+  # ── Playwright MCP (controla el portal y el deck desde el agente) ──
+  playwright-mcp:
+    image: mcr.microsoft.com/playwright/mcp:latest
+    command: ["--port", "8931", "--host", "0.0.0.0", "--headless", "--browser", "chromium"]
+    ports:
+      - "8931:8931"
+    restart: unless-stopped
+    networks:
+      - handoff-net
+
+  # ── Handoff: polling reuniones → runner → bot + voz ──
   handoff-scheduler:
     build:
       context: .
@@ -126,15 +136,42 @@ services:
       AWS_ENDPOINT_URL: http://localstack:4566
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
-      SCHEDULER_POLL_INTERVAL_SECONDS: "1800"
+      SCHEDULER_POLL_INTERVAL_SECONDS: "30"
       SCHEDULER_MEETING_WINDOW_MINUTES: "5"
-      HANDOFF_SCHEDULER_DRY_RUN: "false"
+      HANDOFF_SCHEDULER_DRY_RUN: ${HANDOFF_SCHEDULER_DRY_RUN:-false}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Recall.ai
+      RECALL_API_KEY: ${RECALL_API_KEY:-}
+      RECALL_API_BASE_URL: ${RECALL_API_BASE_URL:-https://us-west-2.recall.ai}
+      RECALL_BOT_NAME: ${RECALL_BOT_NAME:-Rappi Handoff AI}
+      RECALL_WS_PUBLIC_URL: ${RECALL_WS_PUBLIC_URL:-}
+      # ElevenLabs
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
+      ELEVENLABS_MODEL_ID_STT: ${ELEVENLABS_MODEL_ID_STT:-scribe_v1}
+      ELEVENLABS_MODEL_ID_TTS: ${ELEVENLABS_MODEL_ID_TTS:-eleven_turbo_v2_5}
+      ELEVENLABS_OUTPUT_FORMAT: ${ELEVENLABS_OUTPUT_FORMAT:-pcm_16000}
+      # LangSmith
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_TRACING: "true"
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-handoff-agent}
+      LANGSMITH_ENDPOINT: ${LANGSMITH_ENDPOINT:-https://api.smith.langchain.com}
+      # Portal / deck / Playwright MCP
+      PLAYWRIGHT_MCP_URL: http://playwright-mcp:8931
+      PORTAL_BASE_URL: http://portal-partners:3000
+      DECK_URL: http://portal-partners:3000/deck
+      # Sesión (voice pipeline)
+      SESSION_DEBOUNCE_SECONDS: "0.8"
+      SESSION_MIN_WORDS_TO_INVOKE: "2"
     depends_on:
       postgres:
         condition: service_healthy
       localstack:
         condition: service_healthy
+      playwright-mcp:
+        condition: service_started
+      portal-partners:
+        condition: service_started
     networks:
       - handoff-net
 

@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS meetings (
     started_at       TIMESTAMPTZ,
     ended_at         TIMESTAMPTZ,
     duration_minutes INTEGER,
-    created_at       TIMESTAMPTZ DEFAULT NOW()
+    created_at       TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT meetings_store_schedule_uq UNIQUE (store_id, scheduled_at)
 );
 
 -- 3. Sesiones del agente AI

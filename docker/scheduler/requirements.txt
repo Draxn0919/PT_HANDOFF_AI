@@ -8,3 +8,8 @@ langchain>=1.2.15
 langchain-anthropic>=1.4.0
 langchain-core>=1.2.27
 langgraph>=0.4.0
+# Observabilidad
+langsmith>=0.1.140
+# Voice pipeline — Recall.ai WS + ElevenLabs STT/TTS
+httpx>=0.27.0
+websockets>=12.0

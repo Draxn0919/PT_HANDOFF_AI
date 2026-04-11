@@ -128,7 +128,7 @@ class SessionManager:
                         checklist_progress = :checklist,
                         transcript_s3_key = :tkey,
                         ended_at = NOW()
-                    WHERE session_id = :sid::uuid
+                    WHERE session_id = CAST(:sid AS uuid)
                 """),
                 {
                     "outcome": outcome,

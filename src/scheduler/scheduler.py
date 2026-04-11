@@ -12,6 +12,7 @@ La fecha y hora de la reunión están en la tabla `meetings`, columna `scheduled
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 import time
@@ -19,10 +20,10 @@ import time
 from sqlalchemy import text
 
 from src.agent.context_loader import generate_session_context
-from src.agent.handoff_agent import create_handoff_agent
 from src.agent.tools import HandoffToolRuntime
 from src.config.settings import settings
 from src.db.connection import get_engine
+from src.runner.session_runner import run_session
 
 logger = logging.getLogger(__name__)
 
@@ -86,26 +87,36 @@ def volver_reunion_a_agendada(meeting_id: int) -> None:
         )
 
 
-def disparar_agente_para_reunion(store_id: str, meeting_id: int) -> None:
+def disparar_agente_para_reunion(store_id: str, meeting_id: int, meeting_link: str | None) -> None:
     """
-    1) Arma el mismo contexto que usa el agente (tienda + reunión).
-    2) Crea el grafo y abre la sesión en base con create_handoff_agent.
+    1) Valida que exista la tienda en la base.
+    2) Invoca el runner asíncrono que arranca bot + pipeline de voz.
     """
-    if settings.handoff_scheduler_dry_run:
-        runtime = HandoffToolRuntime(store_id, meeting_id=meeting_id)
-        contexto = generate_session_context(runtime)
-        logger.info("[dry-run] Contexto (recorte):\n%s", contexto.get("formatted_context", "")[:1500])
-        return
-
+    # Validación rápida: si el aliado no existe, ni pasamos por el runner.
     runtime = HandoffToolRuntime(store_id, meeting_id=meeting_id)
     contexto = generate_session_context(runtime)
-
     if not contexto.get("store_data"):
         logger.warning("No existe la tienda %s en la base; no se dispara el agente.", store_id)
         return
 
-    create_handoff_agent(store_id, meeting_id=meeting_id)
-    logger.info("Agente creado para store_id=%s meeting_id=%s", store_id, meeting_id)
+    if settings.handoff_scheduler_dry_run:
+        logger.info("[dry-run] Contexto (recorte):\n%s", contexto.get("formatted_context", "")[:1500])
+
+    if not meeting_link and not settings.handoff_scheduler_dry_run:
+        logger.warning(
+            "Reunión %s no tiene meeting_link; no se puede crear el bot de Recall.",
+            meeting_id,
+        )
+        return
+
+    asyncio.run(
+        run_session(
+            meeting_id=meeting_id,
+            store_id=store_id,
+            meeting_url=meeting_link or "",
+        )
+    )
+    logger.info("Runner finalizado para store_id=%s meeting_id=%s", store_id, meeting_id)
 
 
 def ejecutar_un_ciclo():
@@ -119,8 +130,10 @@ def ejecutar_un_ciclo():
         meeting_id = reunion["meeting_id"]
         store_id = reunion["store_id"]
 
+        meeting_link = reunion.get("meeting_link")
+
         if settings.handoff_scheduler_dry_run:
-            disparar_agente_para_reunion(store_id, meeting_id)
+            disparar_agente_para_reunion(store_id, meeting_id, meeting_link)
             continue
 
         if not marcar_reunion_como_en_curso(meeting_id):
@@ -128,7 +141,7 @@ def ejecutar_un_ciclo():
             continue
 
         try:
-            disparar_agente_para_reunion(store_id, meeting_id)
+            disparar_agente_para_reunion(store_id, meeting_id, meeting_link)
         except Exception:
             logger.exception("Falló el agente para meeting_id=%s; revierto la reunión.", meeting_id)
             volver_reunion_a_agendada(meeting_id)

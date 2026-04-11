@@ -6,11 +6,15 @@ import Payments from './pages/Payments';
 import Disputes from './pages/Disputes';
 import Schedules from './pages/Schedules';
 import Support from './pages/Support';
+import Deck from './pages/Deck';
 
 function App() {
   return (
     <BrowserRouter>
       <Routes>
+        {/* Deck full-screen: fuera del Layout del portal */}
+        <Route path="/deck" element={<Deck />} />
+
         <Route path="/" element={<Layout />}>
           <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="dashboard" element={<Dashboard />} />
