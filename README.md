@@ -1,8 +1,27 @@
 # PT Handoff AI — Voice Agent para onboarding Rappi
 
-Agente conversacional voice-first que joinea un Google Meet como un bot, escucha al aliado, razona con Claude + herramientas sobre la base de datos del portal, y responde por voz compartiendo una presentación del portal.
+Agente conversacional **voice-first** que joinea un Google Meet como bot, escucha al aliado, razona con Claude + tools sobre la DB del portal, **navega el portal y el deck en vivo** en la pantalla compartida, y responde por voz.
 
-**Stack:** Recall.ai (meeting bot) + ElevenLabs (STT/TTS) + Anthropic Claude (LLM) + LangGraph (agente) + LangSmith (tracing) + PostgreSQL + LocalStack (S3) + Airflow (ETL) + React/Vite (portal mockup + deck).
+**Stack:** Recall.ai (meeting bot) · ElevenLabs (STT/TTS) · Anthropic Claude + LangGraph (agente) · LangSmith (tracing) · PostgreSQL · LocalStack S3 · Airflow (ETL) · React/Vite + Vercel (portal + deck + `/mirror`).
+
+---
+
+## TL;DR demo (después del setup)
+
+```powershell
+# 1) ngrok expone el WS (único tunnel, sirve wss + https para el mirror)
+ngrok http 8765
+# → copiar URL y poner en .env como wss://... (RECALL_WS_PUBLIC_URL)
+
+# 2) recrear scheduler con la nueva URL
+docker-compose up -d --force-recreate handoff-scheduler
+
+# 3) abrir Google Meet → agendar meeting en la DB
+docker-compose exec postgres psql -U postgres -d handoff_db -c "UPDATE meetings SET meeting_link='<tu-meet-url>', scheduled_at=NOW()+INTERVAL '1 minute', status='scheduled' WHERE meeting_id=(SELECT MAX(meeting_id) FROM meetings);"
+
+# 4) ver logs y esperar — el bot entra solo
+docker-compose logs -f handoff-scheduler
+```
 
 ---
 
@@ -11,25 +30,28 @@ Agente conversacional voice-first que joinea un Google Meet como un bot, escucha
 ```
 ┌────────────────┐     ┌──────────────────────┐     ┌──────────────┐
 │  Google Meet   │◄───►│  Recall.ai bot       │◄───►│  LangGraph   │
-│  (aliado)      │     │  (WS real-time)      │     │  agent       │
-└────────────────┘     └──────────┬───────────┘     └──────┬───────┘
-                                  │                        │
-                                  ▼                        ▼
-                          ┌────────────┐           ┌──────────────┐
-                          │ ElevenLabs │           │  PostgreSQL  │
-                          │  STT + TTS │           │  + S3 (LS)   │
-                          └────────────┘           └──────────────┘
-                                  │
-                                  ▼
-                            LangSmith traces
+│  (aliado)      │     │  WS audio + camera   │     │  agent       │
+└──────┬─────────┘     └──────────┬───────────┘     └──────┬───────┘
+       │ ve /mirror               │                        │
+       │ (iframe polling)         ▼                        ▼
+       │                  ┌────────────┐           ┌──────────────┐
+       │                  │ ElevenLabs │           │  Postgres +  │
+       │                  │  STT + TTS │           │  S3 (LS) +   │
+       │                  └────────────┘           │  Playwright  │
+       ▼                                           │     MCP      │
+┌────────────┐                                     └──────────────┘
+│  Vercel    │
+│ /mirror    │◄──── polling /view/{id} (aiohttp :8765) ◄─ agente publica
+└────────────┘                                              estado
+                              (mismo tunnel ngrok sirve wss:// + https://)
 ```
 
 Flujo por sesión:
-1. **Scheduler** (poll cada 30s) detecta un meeting con `status='scheduled'` y `scheduled_at` cercano
-2. **Runner** arranca un WS server local, crea un bot de Recall apuntando al WS (via ngrok), e inyecta tools de portal/slides al grafo LangGraph
-3. **Pipeline** bufferea audio PCM, lo manda a ElevenLabs STT → Claude → ElevenLabs TTS → Recall `output_audio` para que el bot hable en el meet
-4. **Bot** comparte como cámara un deck público (Vercel) mientras acompaña al aliado en 8 pasos de onboarding
-5. Al final se sube el transcript a S3, se actualiza el checklist y se cierra la sesión
+1. **Scheduler** (poll DB) detecta meeting con `status='scheduled'` dentro de la ventana y dispara el runner.
+2. **Runner** levanta server unificado en `:8765` (WS de Recall + HTTP de view-state), crea bot de Recall apuntando a `wss://<ngrok>/` y a `https://<vercel>/mirror?session=<id>&stateUrl=<ngrok>` como cámara.
+3. **Pipeline**: audio PCM del meet → ElevenLabs STT → LangGraph (tools de DB/S3 + Playwright MCP + `publish_view`) → ElevenLabs TTS → `/output_audio` de Recall.
+4. **Screenshare dinámico**: cada vez que el agente llama `portal_navigate_section`, `slides_open/next`, o `publish_view`, escribe estado en el server local. La página `/mirror` (embebida como cámara del bot) hace polling y actualiza el iframe → el aliado ve en vivo.
+5. Al cierre: transcript a S3, checklist + outcome en `handoff_sessions`, trace completa en LangSmith.
 
 ---
 
@@ -57,51 +79,12 @@ Vas a necesitar crear cuenta y sacar key en:
 ```powershell
 git clone <este-repo>
 cd PT_Handoff_AI
-cp .env.example .env    # si existe; si no, crealo con este contenido:
+cp .env.example .env
+# Editá .env y rellená las 4 keys (Anthropic, Recall, ElevenLabs, LangSmith).
+# RECALL_WS_PUBLIC_URL y MIRROR_BASE_URL se completan en pasos 4 y 5.
 ```
 
-`.env` mínimo requerido:
-
-```env
-# Postgres (locales, no tocar)
-PG_HOST=postgres
-PG_PORT=5432
-PG_DB=handoff_db
-PG_USER=postgres
-PG_PASSWORD=postgres
-
-# AWS / LocalStack (locales, no tocar)
-AWS_ENDPOINT_URL=http://localstack:4566
-AWS_ACCESS_KEY_ID=test
-AWS_SECRET_ACCESS_KEY=test
-
-# LLM
-ANTHROPIC_API_KEY=sk-ant-api03-XXXX
-ANTHROPIC_MODEL=claude-sonnet-4-20250514
-
-# Recall.ai
-RECALL_API_KEY=XXXX
-RECALL_API_BASE_URL=https://us-east-1.recall.ai
-RECALL_BOT_NAME=Rappi Handoff AI
-RECALL_WS_PUBLIC_URL=wss://XXXX.ngrok-free.app   # se pone en paso 4
-
-# ElevenLabs
-ELEVENLABS_API_KEY=sk_XXXX
-ELEVENLABS_VOICE_ID=XXXX
-ELEVENLABS_MODEL_ID_STT=scribe_v1
-ELEVENLABS_MODEL_ID_TTS=eleven_multilingual_v2
-
-# LangSmith
-LANGSMITH_API_KEY=lsv2_pt_XXXX
-LANGSMITH_PROJECT=handoff-agent
-
-# Deck público (Vercel/cloudflared) — opcional, activa screenshare
-DECK_URL_PUBLIC=https://tu-deck.vercel.app/deck
-
-# Scheduler
-SCHEDULER_POLL_INTERVAL_SECONDS=30
-HANDOFF_SCHEDULER_DRY_RUN=false
-```
+Ver [`.env.example`](.env.example) para el listado completo de variables.
 
 ### 2. Levantar la infra
 
@@ -148,9 +131,12 @@ Copiá la URL `https://XXXX.ngrok-free.app` y cambiala a `wss://XXXX.ngrok-free.
 docker-compose up -d --force-recreate handoff-scheduler
 ```
 
-### 5. (Opcional) Deployar el deck a Vercel
+### 5. Deployar el portal + deck + mirror a Vercel
 
-El deck vive en `portal-partners/src/pages/Deck.tsx` y se sirve en la ruta `/deck`. Para que el bot lo comparta como cámara en el meet:
+El portal vive en `portal-partners/` (React/Vite). Sirve:
+- `/` — dashboard, catalog, payments, disputes, schedules, support
+- `/deck` — presentación (Reveal.js) que usa el agente en el paso final
+- `/mirror?session=<id>&stateUrl=<ngrok>` — **pantalla espejo** que el bot proyecta como cámara; hace polling al `stateUrl` y embebe la ruta activa en un iframe
 
 ```powershell
 cd portal-partners
@@ -158,7 +144,7 @@ npm install -g vercel
 vercel --prod
 ```
 
-Pegá la URL que te da Vercel en `.env` → `DECK_URL_PUBLIC=https://tu-proyecto.vercel.app/deck`.
+Pegá la URL que te da Vercel en `.env` → `MIRROR_BASE_URL=https://tu-proyecto.vercel.app`. El agente deriva automáticamente `https://<vercel>/mirror?...` como cámara del bot.
 
 ---
 
@@ -347,7 +333,8 @@ docker/                        # Dockerfiles + requirements
 | `ELEVENLABS_MODEL_ID_TTS` | No | Default `eleven_multilingual_v2` |
 | `LANGSMITH_API_KEY` | No (recomendado) | Tracing |
 | `LANGSMITH_PROJECT` | No | Default `handoff-agent` |
-| `DECK_URL_PUBLIC` | No | URL pública del deck para screenshare |
+| `MIRROR_BASE_URL` | No (recomendado) | URL pública del portal en Vercel — habilita screenshare dinámico via `/mirror` |
+| `DECK_URL_PUBLIC` | No | Fallback: URL fija del deck si `MIRROR_BASE_URL` no está seteada |
 | `HANDOFF_SCHEDULER_DRY_RUN` | No | `true` para saltear Recall/ElevenLabs y validar wiring |
 | `SCHEDULER_POLL_INTERVAL_SECONDS` | No | Default 30 |
 | `SCHEDULER_MEETING_WINDOW_MINUTES` | No | Default 5 |

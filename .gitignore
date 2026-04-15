@@ -1,69 +1,67 @@
-# Byte-compiled / optimized / DLL files
+# ── Python ─────────────────────────────────────────────
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Distribution / packaging
-.Python
+*.egg-info/
+*.egg
 build/
-develop-eggs/
 dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
 sdist/
-var/
-config/
 wheels/
 pip-wheel-metadata/
 share/python-wheels/
-*.egg-info/
 .installed.cfg
-*.egg
+.Python
 
-# Virtual environments
+# ── Virtualenvs ────────────────────────────────────────
 venv/
 ENV/
 env/
-.venv
+.venv/
 
-# IDE
+# ── IDE / editores ─────────────────────────────────────
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 
-# Environment variables
+# ── Secretos / entorno ─────────────────────────────────
 .env
 .env.*
-.env.local
+!.env.example
 
-# Data and models
+# ── Datos / modelos ────────────────────────────────────
+# Ignoramos el folder pero dejamos entrar el CSV fuente y el spec
+# del PT para que el reviewer clone y corra directo.
+data/*
+!data/aliados_dataset.csv
+!data/prueba_tecnica_handoff_ai.md
 *.pkl
 *.pickle
 *.joblib
-data/
-models/
 *.h5
 *.pt
 *.pth
 
-# Jupyter Notebook
+# ── Jupyter ────────────────────────────────────────────
 .ipynb_checkpoints/
 *.ipynb
 
-# OS
+# ── Node (portal-partners) ─────────────────────────────
+node_modules/
+portal-partners/dist/
+portal-partners/.vercel/
+
+# ── OS ─────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
 
-# Project specific
+# ── Logs / cache ───────────────────────────────────────
 *.log
 .cache/
-node_modules/
 
+# ── Herramientas internas ──────────────────────────────
 .claude/
 .mcp.json
+graphify-out/
