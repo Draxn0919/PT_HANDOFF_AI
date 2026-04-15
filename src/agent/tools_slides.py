@@ -1,8 +1,12 @@
 """
-Tools de control del deck de presentación via Playwright MCP.
+Tools de control del deck de presentación.
 
-El deck vive como ruta adicional del mismo `portal-partners` (`/deck`)
-y se controla con el mismo Playwright MCP usando teclas o evaluación JS.
+`slides_open` publica el estado "deck" en el view-state server (para que el
+bot comparta el deck en el meet). Las tools de navegación dentro del deck
+(next/prev/goto) operan contra el browser headless del Playwright MCP —
+que no es lo que el aliado ve — así que solo tienen sentido si el deck
+soporta navegación remota. MVP: dispararlas igual; si el MCP falla el
+prompt avisará al aliado y continuará.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from langchain_core.tools import tool
 
-from src.agent.tools_portal import _mcp_call
+from src.agent.tools_portal import _mcp_call, _publish_view_state
 from src.config.settings import settings
 
 if TYPE_CHECKING:
@@ -26,13 +30,24 @@ def build_slides_tools(runtime: "HandoffToolRuntime") -> list:
 
     @tool
     async def slides_open() -> dict:
-        """Abre el deck de presentación en el navegador compartido.
+        """Muestra el deck de presentación al aliado en la pantalla compartida.
 
-        Llamar una vez al inicio del paso "Explicación de plataforma"
-        antes de avanzar diapositivas.
+        Llamar UNA VEZ al inicio del paso "Explicación de plataforma".
         """
-        logger.info("slides_open (session=%s)", runtime.session_id)
-        return await _mcp_call("browser_navigate", {"url": settings.deck_url})
+        deck_url = settings.deck_url_public or settings.deck_url
+        logger.info("slides_open → %s (session=%s)", deck_url, runtime.session_id)
+        pub = await _publish_view_state(
+            runtime.session_id,
+            {"kind": "deck", "url": deck_url},
+        )
+        # También navegamos el MCP para habilitar next/prev via keystroke.
+        mcp = await _mcp_call("browser_navigate", {"url": deck_url})
+        return {
+            "status": "ok" if pub.get("status") == "ok" else "error",
+            "visible_to_partner": pub.get("status") == "ok",
+            "mcp_status": mcp.get("status"),
+            "url": deck_url,
+        }
 
     @tool
     async def slides_next() -> dict:
@@ -48,7 +63,7 @@ def build_slides_tools(runtime: "HandoffToolRuntime") -> list:
 
     @tool
     async def slides_goto(index: int) -> dict:
-        """Salta directamente a la diapositiva número `index` (1-indexed).
+        """Salta a la diapositiva número `index` (1-indexed).
 
         Args:
             index: Número de diapositiva (empieza en 1).
@@ -56,8 +71,9 @@ def build_slides_tools(runtime: "HandoffToolRuntime") -> list:
         if index < 1:
             return {"status": "error", "message": "index debe ser >= 1"}
         logger.info("slides_goto → %s (session=%s)", index, runtime.session_id)
-        # La mayoría de libs de slides responden a ?slide=N o #/N
-        url = f"{settings.deck_url}#/{index - 1}"
+        deck_url = settings.deck_url_public or settings.deck_url
+        url = f"{deck_url}#/{index - 1}"
+        await _publish_view_state(runtime.session_id, {"kind": "deck", "url": url})
         return await _mcp_call("browser_navigate", {"url": url})
 
     return [slides_open, slides_next, slides_previous, slides_goto]

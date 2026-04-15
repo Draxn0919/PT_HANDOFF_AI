@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -62,7 +63,7 @@ async def run_pipeline(
     trace_config: "SessionTraceConfig",
     bot_client: "RecallBotClient | None" = None,
     bot_id: str | None = None,
-    max_idle_seconds: int = 600,
+    max_idle_seconds: int = 900,
     connection_wait_seconds: int = 120,
 ) -> PipelineResult:
     """Corre el bucle principal hasta que el meeting termine o haya idle.
@@ -118,15 +119,17 @@ async def run_pipeline(
 
             if not text:
                 continue
-            # ElevenLabs scribe describe ruido ambiente entre paréntesis
-            # (e.g. "(sonido de un videojuego)"). Ignoramos esos turnos.
-            stripped = text.strip()
-            if stripped.startswith("(") and stripped.endswith(")"):
-                logger.debug("Turn de ruido ambiente ignorado: %r", text)
+            # Scribe describe ruido ambiente entre paréntesis
+            # (e.g. "(sonido de videojuego)") y a veces alucina texto en silencio.
+            # Quitamos esas descripciones del texto antes de evaluar.
+            cleaned = re.sub(r"\s*\([^)]*\)\s*", " ", text).strip(" .,")
+            if not cleaned:
+                logger.debug("Turn solo con descripciones de ruido ignorado: %r", text)
                 continue
-            if len(text.split()) < settings.session_min_words_to_invoke:
+            if len(cleaned.split()) < settings.session_min_words_to_invoke:
                 logger.debug("Turn corto ignorado: %r", text)
                 continue
+            text = cleaned
 
             result.transcript.append(
                 {
@@ -173,9 +176,9 @@ async def run_pipeline(
                 if mp3_bytes and bot_client is not None and bot_id:
                     await bot_client.send_audio(bot_id, mp3_bytes)
                     # Estimamos la duración por longitud del texto
-                    # (~15 chars/seg español) para silenciar la entrada
-                    # mientras el bot habla y no auto-transcribir su voz.
-                    est_duration = max(1.0, len(reply) / 15.0)
+                    # (~18 chars/seg español a velocidad normal TTS)
+                    # para silenciar la entrada mientras el bot habla.
+                    est_duration = max(1.0, len(reply) / 18.0)
                     logger.info(
                         "Bot hablando ~%.1fs — descarto inbound durante ese lapso.",
                         est_duration,

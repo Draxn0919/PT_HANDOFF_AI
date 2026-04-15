@@ -29,6 +29,7 @@ Payload confirmado contra la API (`scripts/create_bot_realtime.py`):
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 from dataclasses import dataclass
@@ -78,7 +79,12 @@ class RecallBotClient:
             "Content-Type": "application/json",
         }
 
-    async def create_bot(self, meeting_url: str, bot_name: str | None = None) -> BotHandle:
+    async def create_bot(
+        self,
+        meeting_url: str,
+        bot_name: str | None = None,
+        session_id: str | None = None,
+    ) -> BotHandle:
         """Crea un bot y lo hace joinear la reunión."""
         ws_url = settings.recall_ws_public_url
         payload = {
@@ -95,6 +101,34 @@ class RecallBotClient:
                 ],
             },
         }
+
+        # Screenshare: si tenemos mirror + session_id, el bot proyecta /mirror
+        # (se actualiza en vivo con publish_view). El view-state público se
+        # deriva del mismo tunnel del WS (wss://X → https://X), así un solo
+        # tunnel sirve WS de Recall + HTTP del mirror.
+        screenshare_url: str | None = None
+        if session_id and settings.mirror_base_url:
+            state = (settings.view_state_public_url or ws_url).rstrip("/")
+            # wss:// → https://, ws:// → http://
+            if state.startswith("wss://"):
+                state = "https://" + state[len("wss://") :]
+            elif state.startswith("ws://"):
+                state = "http://" + state[len("ws://") :]
+            mirror = settings.mirror_base_url.rstrip("/")
+            screenshare_url = (
+                f"{mirror}/mirror?session={session_id}&stateUrl={state}"
+            )
+        elif settings.deck_url_public:
+            screenshare_url = settings.deck_url_public
+
+        if screenshare_url:
+            payload["output_media"] = {
+                "camera": {
+                    "kind": "webpage",
+                    "config": {"url": screenshare_url},
+                }
+            }
+            logger.info("Bot compartirá pantalla: %s", screenshare_url)
 
         async with httpx.AsyncClient(timeout=30.0, headers=self._headers) as client:
             resp = await client.post(f"{self._base_url}/api/v1/bot/", json=payload)
@@ -123,28 +157,38 @@ class RecallBotClient:
             "kind": "mp3",
             "b64_data": base64.b64encode(mp3_bytes).decode("ascii"),
         }
-        async with httpx.AsyncClient(timeout=30.0, headers=self._headers) as client:
-            try:
-                resp = await client.post(
-                    f"{self._base_url}/api/v1/bot/{bot_id}/output_audio/",
-                    json=payload,
-                )
-                if resp.status_code >= 400:
-                    logger.error(
-                        "Recall output_audio fallo %s: %s",
-                        resp.status_code,
-                        resp.text[:300],
+        url = f"{self._base_url}/api/v1/bot/{bot_id}/output_audio/"
+        # Retry: DNS flakea ocasionalmente en Docker — reintentamos 3 veces.
+        for attempt in range(3):
+            async with httpx.AsyncClient(timeout=30.0, headers=self._headers) as client:
+                try:
+                    resp = await client.post(url, json=payload)
+                    if resp.status_code >= 400:
+                        logger.error(
+                            "Recall output_audio fallo %s: %s",
+                            resp.status_code,
+                            resp.text[:300],
+                        )
+                        return False
+                    logger.info(
+                        "Recall bot %s → audio enviado (%d bytes mp3)",
+                        bot_id,
+                        len(mp3_bytes),
                     )
+                    return True
+                except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError) as exc:
+                    wait = 2 ** attempt
+                    logger.warning(
+                        "send_audio intento %d/3 fallo (%s) — retry en %ss",
+                        attempt + 1, type(exc).__name__, wait,
+                    )
+                    if attempt < 2:
+                        await asyncio.sleep(wait)
+                except Exception:
+                    logger.exception("Fallo send_audio(%s) no recuperable.", bot_id)
                     return False
-                logger.info(
-                    "Recall bot %s → audio enviado (%d bytes mp3)",
-                    bot_id,
-                    len(mp3_bytes),
-                )
-                return True
-            except Exception:
-                logger.exception("Fallo send_audio(%s).", bot_id)
-                return False
+        logger.error("send_audio(%s) fallo tras 3 intentos.", bot_id)
+        return False
 
     async def stop_bot(self, bot_id: str) -> None:
         """Envía leave_call al bot — termina la sesión de forma limpia."""

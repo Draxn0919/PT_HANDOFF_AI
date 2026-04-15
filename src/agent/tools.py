@@ -243,7 +243,7 @@ class HandoffToolRuntime:
 
             with runtime.engine.begin() as conn:
                 conn.execute(
-                    text(f"UPDATE handoff_sessions SET {', '.join(sets)} WHERE session_id = :sid::uuid"),
+                    text(f"UPDATE handoff_sessions SET {', '.join(sets)} WHERE session_id = CAST(:sid AS uuid)"),
                     params,
                 )
             return f"Sesión {runtime.session_id} actualizada"

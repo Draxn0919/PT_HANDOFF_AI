@@ -158,8 +158,14 @@ services:
       LANGSMITH_ENDPOINT: ${LANGSMITH_ENDPOINT:-https://api.smith.langchain.com}
       # Portal / deck / Playwright MCP
       PLAYWRIGHT_MCP_URL: http://playwright-mcp:8931
-      PORTAL_BASE_URL: http://portal-partners:3000
+      PORTAL_BASE_URL: ${PORTAL_BASE_URL:-http://portal-partners:3000}
       DECK_URL: http://portal-partners:3000/deck
+      DECK_URL_PUBLIC: ${DECK_URL_PUBLIC:-}
+      # View-state (screenshare dinámico — /mirror del portal).
+      # Corre en el mismo :8765 que el WS — un solo tunnel público sirve
+      # ambos (wss:// para Recall, https:// para el polling del mirror).
+      VIEW_STATE_INTERNAL_URL: http://127.0.0.1:8765
+      MIRROR_BASE_URL: ${MIRROR_BASE_URL:-}
       # Sesión (voice pipeline)
       SESSION_DEBOUNCE_SECONDS: "0.8"
       SESSION_MIN_WORDS_TO_INVOKE: "2"
@@ -173,8 +179,18 @@ services:
       portal-partners:
         condition: service_started
     ports:
-      # WS server del runner — Recall se conecta acá vía ngrok.
+      # Server combinado (WS de Recall + HTTP del view-state).
       - "8765:8765"
+    dns:
+      # Fijamos DNS públicos porque el del host hipaba y Recall se caía
+      # con "Name or service not known" a mitad de sesión.
+      - 8.8.8.8
+      - 1.1.1.1
+    volumes:
+      # Montamos src como volumen para que cambios de código se tomen
+      # con solo `docker-compose restart handoff-scheduler` (sin rebuild).
+      - ./src:/app/src
+      - ./scripts:/app/scripts
     networks:
       - handoff-net
 

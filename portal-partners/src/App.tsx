@@ -7,6 +7,7 @@ import Disputes from './pages/Disputes';
 import Schedules from './pages/Schedules';
 import Support from './pages/Support';
 import Deck from './pages/Deck';
+import Mirror from './pages/Mirror';
 
 function App() {
   return (
@@ -14,6 +15,8 @@ function App() {
       <Routes>
         {/* Deck full-screen: fuera del Layout del portal */}
         <Route path="/deck" element={<Deck />} />
+        {/* Mirror: lo que Recall proyecta al Meet; polling a view-state server */}
+        <Route path="/mirror" element={<Mirror />} />
 
         <Route path="/" element={<Layout />}>
           <Route index element={<Navigate to="/dashboard" replace />} />

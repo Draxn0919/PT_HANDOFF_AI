@@ -13,3 +13,5 @@ langsmith>=0.1.140
 # Voice pipeline — Recall.ai WS + ElevenLabs STT/TTS
 httpx>=0.27.0
 websockets>=12.0
+aiohttp>=3.10.0
+mcp>=1.27.0

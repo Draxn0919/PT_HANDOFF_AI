@@ -85,7 +85,10 @@ async def run_session(
         manager.end_session(checklist={}, transcript=[], outcome="dry_run")
         return
 
-    # 6. WS server local (Recall se conectará a él vía RECALL_WS_PUBLIC_URL)
+    # 6. Server unificado — WS de Recall en `/` + HTTP view-state en
+    #    `/view/{session_id}`. Ambos viajan por el mismo tunnel público
+    #    (RECALL_WS_PUBLIC_URL) para que la /mirror de Vercel haga polling
+    #    y Recall abra el WS sin necesitar un segundo tunnel.
     inbound_queue: asyncio.Queue = asyncio.Queue()
     server_handle = await start_ws(inbound_queue)
 
@@ -98,6 +101,7 @@ async def run_session(
         bot_handle = await bot_client.create_bot(
             meeting_url=meeting_url,
             bot_name=settings.recall_bot_name,
+            session_id=runtime.session_id,
         )
         result = await run_pipeline(
             graph=graph,

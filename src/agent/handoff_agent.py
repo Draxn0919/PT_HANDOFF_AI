@@ -10,6 +10,7 @@ from typing import Annotated, TypedDict
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AnyMessage, SystemMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -103,7 +104,9 @@ def create_handoff_agent(
     graph.add_conditional_edges("agent", should_continue, {"tools": "tools", END: END})
     graph.add_edge("tools", "agent")
 
-    compiled = graph.compile()
+    # Checkpointer en memoria: sin esto, el thread_id no persiste mensajes
+    # entre turnos y el agente se repite como si fuera su primera intervención.
+    compiled = graph.compile(checkpointer=InMemorySaver())
 
     logger.info(
         "Agente creado para %s | session=%s",
