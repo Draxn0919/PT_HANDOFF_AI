@@ -71,12 +71,17 @@ async def _mcp_call(method: str, params: dict) -> dict:
         return {"status": "error", "reason": str(exc), "method": method}
 
 
-async def _publish_view_state(session_id: str, payload: dict) -> dict:
+async def _publish_view_state(session_id: str | None, payload: dict) -> dict:
     """POST al view-state server para actualizar lo que ve el aliado.
 
     Usa la URL interna del runner (`settings.view_state_internal_url`),
     no la pública — el runner y el view server viven en el mismo proceso.
+
+    `session_id` puede llegar `None` si una tool se invoca antes de
+    `SessionManager.start_session()` — devolvemos error en lugar de crashear.
     """
+    if not session_id:
+        return {"status": "error", "reason": "session_id no seteado", **payload}
     base = settings.view_state_internal_url.rstrip("/")
     url = f"{base}/view/{session_id}"
     try:
